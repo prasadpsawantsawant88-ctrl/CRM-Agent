@@ -3,6 +3,7 @@ import { readdirSync } from "node:fs";
 import type { EveMessage } from "eve/react";
 import {
 	describe as describeStep,
+	latestTurnFailure,
 	NEW_THREAD,
 	outcomeTone,
 	pendingQuestion,
@@ -184,6 +185,7 @@ describe("sourcesOf", () => {
 describe("pendingQuestion", () => {
 	const request = {
 		requestId: "req_1",
+		kind: "question",
 		prompt: "Which one?",
 		options: [{ id: "a", label: "The first" }],
 	};
@@ -194,6 +196,7 @@ describe("pendingQuestion", () => {
 				{
 					type: "dynamic-tool",
 					toolName: "ask_question",
+					state: "approval-requested",
 					toolMetadata: { eve: { inputRequest: request } },
 				},
 			]),
@@ -207,6 +210,7 @@ describe("pendingQuestion", () => {
 			{
 				type: "dynamic-tool",
 				toolName: "ask_question",
+				state: "approval-requested",
 				toolMetadata: { eve: { inputRequest: request } },
 			},
 		]);
@@ -215,8 +219,75 @@ describe("pendingQuestion", () => {
 		expect(pendingQuestion([asked, answered])).toBeNull();
 	});
 
+	it("ignores a question that already has a response", () => {
+		expect(
+			pendingQuestion([
+				message([
+					{
+						type: "dynamic-tool",
+						toolName: "ask_question",
+						state: "approval-responded",
+						toolMetadata: { eve: { inputRequest: request } },
+					},
+				]),
+			]),
+		).toBeNull();
+	});
+
 	it("finds nothing in an empty transcript", () => {
 		expect(pendingQuestion([])).toBeNull();
+	});
+});
+
+describe("latestTurnFailure", () => {
+	it("recognizes the Vercel Gateway free-tier rate limit", () => {
+		expect(
+			latestTurnFailure([
+				{
+					type: "turn.failed",
+					data: {
+						code: "MODEL_CALL_FAILED",
+						message:
+							"GatewayRateLimitError: Free tier requests on this model are rate-limited.",
+					},
+				},
+			]),
+		).toEqual({ code: "MODEL_CALL_FAILED", kind: "rate-limit" });
+	});
+
+	it("does not keep an earlier failure after a later turn completes", () => {
+		expect(
+			latestTurnFailure([
+				{ type: "turn.failed", data: { message: "Provider unavailable" } },
+				{ type: "turn.completed", data: {} },
+				{ type: "session.waiting", data: {} },
+			]),
+		).toBeNull();
+	});
+
+	it("recognizes a model restricted to paid Gateway credits", () => {
+		expect(
+			latestTurnFailure([
+				{
+					type: "session.failed",
+					data: {
+						code: "MODEL_CALL_FAILED",
+						message: "Free tier users do not have access to this model.",
+					},
+				},
+			]),
+		).toEqual({ code: "MODEL_CALL_FAILED", kind: "restricted" });
+	});
+
+	it("keeps provider details out of the display contract", () => {
+		expect(
+			latestTurnFailure([
+				{
+					type: "session.failed",
+					data: { message: "Internal provider stack and request body" },
+				},
+			]),
+		).toEqual({ code: "AGENT_FAILED", kind: "unknown" });
 	});
 });
 
